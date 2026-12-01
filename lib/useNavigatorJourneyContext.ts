@@ -1,14 +1,16 @@
+
 "use client";
 
 import {
   useCallback,
   useEffect,
+  useRef,
   useState,
 } from "react";
 
-import {
-  watchAuthState,
-} from "./auth";
+import { auth } from "./firebase";
+
+import { watchAuthState } from "./auth";
 
 import {
   getCurrentJourney,
@@ -17,216 +19,101 @@ import {
   type SavedJourney,
 } from "./journeyRepository";
 
-
 /*
- * ============================================================
  * NAVIGATOR JOURNEY CONTEXT
- * ============================================================
  *
- * Loads the signed-in family's saved children and the currently
- * selected child's active Journey.
- *
- * This hook is intentionally read-only.
- *
- * It does NOT:
- * - change the Journey
- * - save Journey progress
- * - archive Journeys
- * - create children
- *
- * ============================================================
+ * Read-only access to the authenticated family's
+ * saved children and active Journey.
  */
-
 
 export type NavigatorJourneyContext = {
-  children:
-    SavedChild[];
+  children: SavedChild[];
 
-  selectedChildId:
-    string;
+  selectedChildId: string;
 
-  selectedChild:
-    SavedChild | null;
+  selectedChild: SavedChild | null;
 
-  currentJourney:
-    SavedJourney | null;
+  currentJourney: SavedJourney | null;
 
-  loading:
-    boolean;
+  currentUserId: string;
 
-  error:
-    string;
+  loading: boolean;
 
-  setSelectedChildId:
-    (
-      childId: string
-    ) => void;
+  error: string;
 
-  refresh:
-    () => Promise<void>;
+  setSelectedChildId: (
+    childId: string
+  ) => void;
+
+  refresh: () => Promise<void>;
 };
-
-
-/*
- * ============================================================
- * HOOK
- * ============================================================
- */
 
 export function useNavigatorJourneyContext():
   NavigatorJourneyContext {
 
-  /*
-   * ----------------------------------------------------------
-   * CHILDREN
-   * ----------------------------------------------------------
-   */
-
-  const [
-    children,
-    setChildren,
-  ] = useState<
-    SavedChild[]
-  >(
-    []
-  );
-
-
-  /*
-   * ----------------------------------------------------------
-   * SELECTED CHILD
-   * ----------------------------------------------------------
-   */
+  const [children, setChildren] =
+    useState<SavedChild[]>([]);
 
   const [
     selectedChildId,
     setSelectedChildIdState,
-  ] = useState(
-    ""
-  );
-
-
-  /*
-   * ----------------------------------------------------------
-   * CURRENT JOURNEY
-   * ----------------------------------------------------------
-   */
+  ] = useState("");
 
   const [
     currentJourney,
     setCurrentJourney,
-  ] = useState<
-    SavedJourney | null
-  >(
+  ] = useState<SavedJourney | null>(
     null
   );
-
-
-  /*
-   * ----------------------------------------------------------
-   * AUTH USER
-   * ----------------------------------------------------------
-   */
 
   const [
     currentUserId,
     setCurrentUserId,
-  ] = useState(
-    ""
-  );
+  ] = useState("");
 
+  const [loading, setLoading] =
+    useState(true);
 
-  /*
-   * ----------------------------------------------------------
-   * STATUS
-   * ----------------------------------------------------------
-   */
+  const [error, setError] =
+    useState("");
 
-  const [
-    loading,
-    setLoading,
-  ] = useState(
-    true
-  );
+  const mountedRef =
+    useRef(false);
 
+  const requestVersionRef =
+    useRef(0);
 
-  const [
-    error,
-    setError,
-  ] = useState(
-    ""
-  );
-
+  const activeUserIdRef =
+    useRef("");
 
   /*
-   * ==========================================================
-   * LOAD CHILD JOURNEY
-   * ==========================================================
+   * REQUEST VALIDATION
+   *
+   * Prevent outdated requests from updating
+   * another account or child's context.
    */
 
-  const loadJourneyForChild =
+  const isCurrentRequest =
     useCallback(
-      async (
+      (
         userId: string,
-        childId: string
-      ) => {
-
-        if (
-          !userId ||
-          !childId
-        ) {
-
-          setCurrentJourney(
-            null
-          );
-
-          return;
-        }
-
-
-        try {
-
-          const savedJourney =
-            await getCurrentJourney(
-              userId,
-              childId
-            );
-
-
-          setCurrentJourney(
-            savedJourney
-          );
-
-        } catch (
-          loadError
-        ) {
-
-          console.error(
-            "Unable to load Navigator Journey context:",
-            loadError
-          );
-
-
-          setCurrentJourney(
-            null
-          );
-
-
-          setError(
-            "We couldn't load this child's current Journey."
-          );
-
-        }
-
+        version: number
+      ): boolean => {
+        return (
+          mountedRef.current &&
+          requestVersionRef.current ===
+            version &&
+          activeUserIdRef.current ===
+            userId &&
+          auth.currentUser?.uid ===
+            userId
+        );
       },
       []
     );
 
-
   /*
-   * ==========================================================
    * LOAD ACCOUNT CONTEXT
-   * ==========================================================
    */
 
   const loadAccountContext =
@@ -234,400 +121,403 @@ export function useNavigatorJourneyContext():
       async (
         userId: string,
         preferredChildId?: string
-      ) => {
+      ): Promise<void> => {
 
-        setLoading(
-          true
-        );
+        if (
+          !mountedRef.current ||
+          !userId ||
+          activeUserIdRef.current !==
+            userId ||
+          auth.currentUser?.uid !==
+            userId
+        ) {
+          return;
+        }
 
+        const version =
+          ++requestVersionRef.current;
 
-        setError(
-          ""
-        );
-
+        setLoading(true);
+        setError("");
+        setCurrentJourney(null);
 
         try {
-
           const savedChildren =
             await getSavedChildren(
               userId
             );
 
-
-          setChildren(
-            savedChildren
-          );
-
-
-          /*
-           * ----------------------------------------------------
-           * NO SAVED CHILDREN
-           * ----------------------------------------------------
-           */
+          if (
+            !isCurrentRequest(
+              userId,
+              version
+            )
+          ) {
+            return;
+          }
 
           if (
-            savedChildren.length ===
-            0
+            savedChildren.length === 0
           ) {
-
-            setSelectedChildIdState(
-              ""
-            );
-
-
-            setCurrentJourney(
-              null
-            );
-
+            setChildren([]);
+            setSelectedChildIdState("");
+            setCurrentJourney(null);
 
             return;
           }
 
+          let childIdToUse = "";
+
+          let journeyToUse:
+            SavedJourney | null = null;
 
           /*
-           * ----------------------------------------------------
-           * PREFERRED CHILD
-           * ----------------------------------------------------
-           *
-           * Preserve the current selection when possible.
-           * Otherwise use the first child that actually has an
-           * active Journey.
-           * ----------------------------------------------------
+           * Preserve the preferred child
+           * when that child still exists.
            */
 
-          let childIdToUse =
-            preferredChildId &&
-            savedChildren.some(
-              (
-                child
-              ) =>
-                child.childId ===
-                preferredChildId
-            )
-
-              ? preferredChildId
-
-              : "";
-
-
-          /*
-           * ----------------------------------------------------
-           * FIND FIRST CHILD WITH ACTIVE JOURNEY
-           * ----------------------------------------------------
-           */
+          const preferredChildExists =
+            Boolean(
+              preferredChildId &&
+              savedChildren.some(
+                child =>
+                  child.childId ===
+                  preferredChildId
+              )
+            );
 
           if (
-            !childIdToUse
+            preferredChildId &&
+            preferredChildExists
           ) {
+            childIdToUse =
+              preferredChildId;
+
+            journeyToUse =
+              await getCurrentJourney(
+                userId,
+                childIdToUse
+              );
+
+            if (
+              !isCurrentRequest(
+                userId,
+                version
+              )
+            ) {
+              return;
+            }
+
+          } else {
+
+            /*
+             * Otherwise select the first
+             * child with an active Journey.
+             */
 
             for (
-              const child
-              of savedChildren
+              const child of savedChildren
             ) {
-
               const savedJourney =
                 await getCurrentJourney(
                   userId,
                   child.childId
                 );
 
-
               if (
-                savedJourney
+                !isCurrentRequest(
+                  userId,
+                  version
+                )
               ) {
+                return;
+              }
 
+              if (savedJourney) {
                 childIdToUse =
                   child.childId;
 
-
-                setCurrentJourney(
-                  savedJourney
-                );
-
+                journeyToUse =
+                  savedJourney;
 
                 break;
               }
-
             }
-
           }
-
 
           /*
-           * ----------------------------------------------------
-           * CHILDREN EXIST, BUT NONE HAVE AN ACTIVE JOURNEY
-           * ----------------------------------------------------
+           * Children exist, but none
+           * have an active Journey.
            */
 
-          if (
-            !childIdToUse
-          ) {
-
+          if (!childIdToUse) {
             childIdToUse =
-              savedChildren[0]
-                .childId;
+              savedChildren[0].childId;
 
-
-            setCurrentJourney(
-              null
-            );
-
+            journeyToUse = null;
           }
 
+          if (
+            !isCurrentRequest(
+              userId,
+              version
+            )
+          ) {
+            return;
+          }
+
+          setChildren(savedChildren);
 
           setSelectedChildIdState(
             childIdToUse
           );
 
+          setCurrentJourney(
+            journeyToUse
+          );
 
-          /*
-           * We already loaded the Journey while looking for the
-           * first active child above. Only fetch again when the
-           * selected child came from an existing preference.
-           */
-
+        } catch {
           if (
-            preferredChildId &&
-            childIdToUse ===
-              preferredChildId
-          ) {
-
-            await loadJourneyForChild(
+            !isCurrentRequest(
               userId,
-              childIdToUse
-            );
-
+              version
+            )
+          ) {
+            return;
           }
 
-        } catch (
-          loadError
-        ) {
-
           console.error(
-            "Unable to load Navigator account context:",
-            loadError
+            "Unable to load Navigator account context."
           );
 
-
-          setChildren(
-            []
-          );
-
-
-          setSelectedChildIdState(
-            ""
-          );
-
-
-          setCurrentJourney(
-            null
-          );
-
+          setChildren([]);
+          setSelectedChildIdState("");
+          setCurrentJourney(null);
 
           setError(
             "We couldn't load your saved Journey information."
           );
 
         } finally {
-
-          setLoading(
-            false
-          );
-
+          if (
+            isCurrentRequest(
+              userId,
+              version
+            )
+          ) {
+            setLoading(false);
+          }
         }
-
       },
-      [
-        loadJourneyForChild,
-      ]
+      [isCurrentRequest]
     );
 
-
   /*
-   * ==========================================================
-   * AUTH WATCH
-   * ==========================================================
+   * AUTHENTICATION WATCH
    */
 
-  useEffect(
-    () => {
+  useEffect(() => {
+    mountedRef.current = true;
 
-      let active =
-        true;
+    let active = true;
 
+    const unsubscribe =
+      watchAuthState(user => {
+        if (
+          !active ||
+          !mountedRef.current
+        ) {
+          return;
+        }
 
-      const unsubscribe =
-        watchAuthState(
-          async (
-            user
-          ) => {
+        /*
+         * Invalidate all outstanding
+         * requests before changing accounts.
+         */
 
-            if (
-              !active
-            ) {
-              return;
-            }
+        requestVersionRef.current++;
 
+        const nextUserId =
+          user?.uid || "";
 
-            if (
-              !user
-            ) {
+        activeUserIdRef.current =
+          nextUserId;
 
-              setCurrentUserId(
-                ""
-              );
-
-
-              setChildren(
-                []
-              );
-
-
-              setSelectedChildIdState(
-                ""
-              );
-
-
-              setCurrentJourney(
-                null
-              );
-
-
-              setError(
-                ""
-              );
-
-
-              setLoading(
-                false
-              );
-
-
-              return;
-            }
-
-
-            setCurrentUserId(
-              user.uid
-            );
-
-
-            await loadAccountContext(
-              user.uid
-            );
-
-          }
+        setCurrentUserId(
+          nextUserId
         );
 
+        /*
+         * Immediately clear previous
+         * account information.
+         */
 
-      return () => {
+        setChildren([]);
+        setSelectedChildIdState("");
+        setCurrentJourney(null);
+        setError("");
 
-        active =
-          false;
+        if (!nextUserId) {
+          setLoading(false);
 
+          return;
+        }
 
-        unsubscribe();
+        setLoading(true);
 
-      };
+        void loadAccountContext(
+          nextUserId
+        );
+      });
 
-    },
-    [
-      loadAccountContext,
-    ]
-  );
+    return () => {
+      active = false;
 
+      mountedRef.current = false;
+
+      requestVersionRef.current++;
+
+      activeUserIdRef.current = "";
+
+      unsubscribe();
+    };
+  }, [loadAccountContext]);
 
   /*
-   * ==========================================================
-   * CHANGE CHILD
-   * ==========================================================
+   * CHANGE SELECTED CHILD
    */
 
   const setSelectedChildId =
     useCallback(
-      (
-        childId: string
-      ) => {
+      (childId: string): void => {
 
         if (
-          !childId
+          !mountedRef.current ||
+          !childId ||
+          !currentUserId ||
+          activeUserIdRef.current !==
+            currentUserId ||
+          auth.currentUser?.uid !==
+            currentUserId
         ) {
           return;
         }
 
+        const childExists =
+          children.some(
+            child =>
+              child.childId === childId
+          );
+
+        if (!childExists) {
+          return;
+        }
 
         if (
-          !children.some(
-            (
-              child
-            ) =>
-              child.childId ===
-              childId
-          )
+          childId === selectedChildId
         ) {
           return;
         }
 
+        const userId =
+          currentUserId;
+
+        const version =
+          ++requestVersionRef.current;
 
         setSelectedChildIdState(
           childId
         );
 
+        setCurrentJourney(null);
+        setError("");
+        setLoading(true);
 
-        setError(
-          ""
-        );
+        async function loadSelectedJourney() {
+          try {
+            const savedJourney =
+              await getCurrentJourney(
+                userId,
+                childId
+              );
 
+            if (
+              !isCurrentRequest(
+                userId,
+                version
+              )
+            ) {
+              return;
+            }
 
-        setLoading(
-          true
-        );
-
-
-        void loadJourneyForChild(
-          currentUserId,
-          childId
-        ).finally(
-          () => {
-
-            setLoading(
-              false
+            setCurrentJourney(
+              savedJourney
             );
 
-          }
-        );
+          } catch {
+            if (
+              !isCurrentRequest(
+                userId,
+                version
+              )
+            ) {
+              return;
+            }
 
+            console.error(
+              "Unable to load Navigator Journey context."
+            );
+
+            setCurrentJourney(null);
+
+            setError(
+              "We couldn't load this child's current Journey."
+            );
+
+          } finally {
+            if (
+              isCurrentRequest(
+                userId,
+                version
+              )
+            ) {
+              setLoading(false);
+            }
+          }
+        }
+
+        void loadSelectedJourney();
       },
       [
         children,
         currentUserId,
-        loadJourneyForChild,
+        selectedChildId,
+        isCurrentRequest,
       ]
     );
 
-
   /*
-   * ==========================================================
-   * REFRESH
-   * ==========================================================
+   * REFRESH ACCOUNT CONTEXT
    */
 
   const refresh =
     useCallback(
-      async () => {
-
+      async (): Promise<void> => {
         if (
-          !currentUserId
+          !mountedRef.current ||
+          !currentUserId ||
+          activeUserIdRef.current !==
+            currentUserId ||
+          auth.currentUser?.uid !==
+            currentUserId
         ) {
           return;
         }
-
 
         await loadAccountContext(
           currentUserId,
           selectedChildId
         );
-
       },
       [
         currentUserId,
@@ -636,38 +526,71 @@ export function useNavigatorJourneyContext():
       ]
     );
 
-
   /*
-   * ==========================================================
-   * SELECTED CHILD OBJECT
-   * ==========================================================
+   * ACCOUNT ISOLATION
+   *
+   * Do not expose previously loaded information
+   * if the authenticated account has changed.
    */
 
-  const selectedChild =
-    children.find(
-      (
-        child
-      ) =>
-        child.childId ===
-        selectedChildId
-    ) ??
-    null;
+  const accountMatches =
+    Boolean(currentUserId) &&
+    auth.currentUser?.uid ===
+      currentUserId;
 
+  const visibleChildren =
+    accountMatches
+      ? children
+      : [];
+
+  const visibleSelectedChildId =
+    accountMatches
+      ? selectedChildId
+      : "";
+
+  const selectedChild =
+    visibleChildren.find(
+      child =>
+        child.childId ===
+        visibleSelectedChildId
+    ) ?? null;
 
   /*
-   * ==========================================================
-   * RETURN
-   * ==========================================================
+   * RETURN CONTEXT
    */
 
   return {
-    children,
-    selectedChildId,
+    children: visibleChildren,
+
+    selectedChildId:
+      visibleSelectedChildId,
+
     selectedChild,
-    currentJourney,
-    loading,
-    error,
+
+    currentJourney:
+      accountMatches
+        ? currentJourney
+        : null,
+
+    currentUserId:
+      accountMatches
+        ? currentUserId
+        : "",
+
+    loading:
+      loading ||
+      Boolean(
+        auth.currentUser &&
+        !accountMatches
+      ),
+
+    error:
+      accountMatches
+        ? error
+        : "",
+
     setSelectedChildId,
+
     refresh,
   };
 }
