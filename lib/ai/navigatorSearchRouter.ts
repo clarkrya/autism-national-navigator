@@ -1013,9 +1013,7 @@ function isRelevantPublicReference(
     return false;
   }
 
-  if (
-    hasExplicitLocationChange(intent, question)
-  ) {
+  if (hasExplicitLocationChange(intent, question)) {
     return false;
   }
 
@@ -1038,16 +1036,22 @@ function isRelevantPublicReference(
 
   if (
     intent.requiresLocationConfirmation &&
-    !requestsLocationIndependentDetails(
-      intent,
-      question
-    )
+    !requestsLocationIndependentDetails(intent, question)
   ) {
     return false;
   }
 
+  const collectiveFollowUp =
+    intent.refersToPreviousResults &&
+    intent.searchRefinement !== "none" &&
+    intent.searchRefinement !== "additional_results" &&
+    /^(?:which ones|which of (?:these|those|them)|do any of them|do they|can they|are they|how many of them)\b/i
+      .test(question.trim()) &&
+    !explicitlyReturnsToResearch(question);
+
   if (
     intent.previousResultNames.length > 0 &&
+    !collectiveFollowUp &&
     !hasMatchingReferenceNames(
       reference,
       intent,
@@ -1056,14 +1060,6 @@ function isRelevantPublicReference(
   ) {
     return false;
   }
-
-  /*
-   * An explicit return to an older result set
-   * must match the authenticated retained names.
-   *
-   * A matching research category alone is
-   * insufficient to identify an older list.
-   */
 
   if (
     explicitlyReturnsToResearch(question) &&
@@ -1092,11 +1088,6 @@ function resolveTargetNames(
   if (names.length === 0) {
     return null;
   }
-
-  /*
-   * A partial reference cannot establish
-   * the original displayed ordering.
-   */
 
   if (
     /\b(?:first|second|third|fourth|fifth|sixth|last|top two|top three|number\s+\d+|option\s+\d+|provider\s+\d+)\b/i
@@ -1129,30 +1120,31 @@ function resolveTargetNames(
     return null;
   }
 
-  if (
-    intent.previousResultNames.length > 0
-  ) {
+  const collectiveFollowUp =
+    intent.refersToPreviousResults &&
+    intent.searchRefinement !== "none" &&
+    intent.searchRefinement !== "additional_results" &&
+    /^(?:which ones|which of (?:these|those|them)|do any of them|do they|can they|are they|how many of them)\b/i
+      .test(question.trim()) &&
+    !explicitlyReturnsToResearch(question);
+
+  if (collectiveFollowUp) {
+    return names;
+  }
+
+  if (intent.previousResultNames.length > 0) {
     const candidateNames = new Set(
-      intent.previousResultNames.map(
-        normalizeComparison
-      )
+      intent.previousResultNames.map(normalizeComparison)
     );
 
     const matchedNames = names.filter(
       name =>
-        candidateNames.has(
-          normalizeComparison(name)
-        )
+        candidateNames.has(normalizeComparison(name))
     );
 
     if (matchedNames.length === 0) {
       return null;
     }
-
-    /*
-     * For collective requests, use the full
-     * authenticated retained result set.
-     */
 
     if (
       /\b(?:all|each|every|which ones|which of those|which of these|any of them|any of those|their|those providers|those grants|those programs)\b/i
