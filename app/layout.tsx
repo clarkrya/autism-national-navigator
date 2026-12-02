@@ -1,4 +1,3 @@
-
 import "./globals.css";
 
 import type { Metadata } from "next";
@@ -7,18 +6,11 @@ import { Inter } from "next/font/google";
 
 import AppHeader from "../components/navigation/AppHeader";
 
+import AutivoyaAnalytics from "../components/analytics/AutivoyaAnalytics";
+
 /*
  * ============================================================
  * AUTIVOYA — ROOT LAYOUT
- * ============================================================
- *
- * Global layout for the Autivoya platform.
- *
- * Preserves:
- * - Inter font
- * - Global CSS
- * - AppHeader navigation
- * - All existing pages and application functionality
  * ============================================================
  */
 
@@ -90,6 +82,8 @@ export default function RootLayout({
         <AppHeader />
 
         {children}
+
+        <AutivoyaAnalytics />
       </body>
     </html>
   );
