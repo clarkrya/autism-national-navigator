@@ -58,8 +58,8 @@ const SEARCH_MODEL =
   process.env.OPENAI_WEB_SEARCH_MODEL?.trim() ||
   OPENAI_MODEL;
 
-const SEARCH_TIMEOUT_MS = 45000;
-
+  const SEARCH_TIMEOUT_MS = 90000;
+  
 const MAX_QUERY_LENGTH = 1200;
 
 /*
