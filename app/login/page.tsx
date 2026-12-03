@@ -1,8 +1,6 @@
-
 "use client";
 
-import { FormEvent, useState } from "react";
-
+import { FormEvent, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 
 import {
@@ -11,27 +9,6 @@ import {
 } from "firebase/auth";
 
 import { auth } from "../../lib/firebase";
-
-/*
- * ============================================================
- * AUTIVOYA — LOGIN PAGE
- * ============================================================
- *
- * Preserves:
- * - Firebase email/password authentication
- * - Password reset emails
- * - Existing authentication error handling
- * - returnTo redirect after login
- * - returnTo parameter when navigating to signup
- * - Existing Autivoya branding and layout
- *
- * Improvements:
- * - Stronger internal redirect validation
- * - Family Team invitation return navigation
- * - Protection against unsafe redirect destinations
- *
- * ============================================================
- */
 
 const BRAND = {
   navy: "#204D6A",
@@ -45,11 +22,8 @@ const BRAND = {
   border: "#DCE7EC",
 };
 
-/*
- * ============================================================
- * SHARED FORM STYLES
- * ============================================================
- */
+const RESET_SUCCESS_MESSAGE =
+  "If an account exists for this email address, password reset instructions will be sent. Please check your inbox and spam folder.";
 
 const labelStyle: React.CSSProperties = {
   display: "block",
@@ -70,32 +44,6 @@ const inputStyle: React.CSSProperties = {
   color: BRAND.darkNavy,
   outlineColor: BRAND.teal,
 };
-
-/*
- * ============================================================
- * SAFE RETURN LOCATION
- * ============================================================
- *
- * Accept only safe internal application paths.
- *
- * Examples:
- *
- * /journey
- * /community
- * /pricing
- * /family-organizer/invitations
- *
- * Reject:
- *
- * - External URLs
- * - Protocol-relative URLs
- * - Backslashes
- * - Control characters
- *
- * Default destination: /journey
- *
- * ============================================================
- */
 
 function getSafeReturnTo(): string {
   const fallback = "/journey";
@@ -120,14 +68,44 @@ function getSafeReturnTo(): string {
     return fallback;
   }
 
-  return returnTo;
+  try {
+    const destination = new URL(
+      returnTo,
+      window.location.origin
+    );
+
+    if (
+      destination.origin !== window.location.origin
+    ) {
+      return fallback;
+    }
+
+    return returnTo;
+  } catch {
+    return fallback;
+  }
 }
 
-/*
- * ============================================================
- * PAGE
- * ============================================================
- */
+function isValidEmail(value: string): boolean {
+  return (
+    value.length <= 254 &&
+    /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)
+  );
+}
+
+function getAuthErrorCode(error: unknown): string {
+  if (
+    error &&
+    typeof error === "object" &&
+    "code" in error
+  ) {
+    return String(
+      (error as { code?: unknown }).code
+    );
+  }
+
+  return "";
+}
 
 export default function LoginPage() {
   const [email, setEmail] = useState("");
@@ -138,6 +116,15 @@ export default function LoginPage() {
 
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+
+  const [returnTo, setReturnTo] =
+    useState("/journey");
+
+  const requestInProgress = useRef(false);
+
+  useEffect(() => {
+    setReturnTo(getSafeReturnTo());
+  }, []);
 
   /*
    * ============================================================
@@ -150,120 +137,152 @@ export default function LoginPage() {
   ) {
     event.preventDefault();
 
+    if (requestInProgress.current) {
+      return;
+    }
+
     setError("");
     setMessage("");
+
+    const normalizedEmail = email.trim();
+
+    if (!isValidEmail(normalizedEmail)) {
+      setError(
+        "Please enter a valid email address."
+      );
+      return;
+    }
+
+    if (!password) {
+      setError("Please enter your password.");
+      return;
+    }
+
+    requestInProgress.current = true;
     setLoading(true);
 
     try {
       await signInWithEmailAndPassword(
         auth,
-        email.trim(),
+        normalizedEmail,
         password
       );
 
-      /*
-       * Return the authenticated user to the
-       * application page that initiated login.
-       *
-       * Family Team invitation:
-       * /family-organizer/invitations
-       *
-       * Default:
-       * /journey
-       */
-
-      const returnTo = getSafeReturnTo();
-
-      window.location.href = returnTo;
+      window.location.href = getSafeReturnTo();
     } catch (error: unknown) {
-      console.error("Login error:", error);
+      const code = getAuthErrorCode(error);
 
-      if (
-        error &&
-        typeof error === "object" &&
-        "code" in error
-      ) {
-        const code = String(
-          (error as { code?: unknown }).code
-        );
+      switch (code) {
+        case "auth/invalid-credential":
+        case "auth/invalid-login-credentials":
+        case "auth/wrong-password":
+        case "auth/user-not-found":
+        case "auth/user-disabled":
+          setError(
+            "The email or password is incorrect."
+          );
+          break;
 
-        switch (code) {
-          case "auth/invalid-credential":
-          case "auth/wrong-password":
-          case "auth/user-not-found":
-            setError(
-              "The email or password is incorrect."
-            );
-            break;
+        case "auth/invalid-email":
+          setError(
+            "Please enter a valid email address."
+          );
+          break;
 
-          case "auth/invalid-email":
-            setError(
-              "Please enter a valid email address."
-            );
-            break;
+        case "auth/too-many-requests":
+          setError(
+            "Too many unsuccessful attempts. Please try again later."
+          );
+          break;
 
-          case "auth/too-many-requests":
-            setError(
-              "Too many unsuccessful attempts. Please try again later."
-            );
-            break;
+        case "auth/network-request-failed":
+          setError(
+            "Please check your internet connection and try again."
+          );
+          break;
 
-          default:
-            setError(
-              "We couldn't log you in right now. Please try again."
-            );
-        }
-      } else {
-        setError(
-          "We couldn't log you in right now. Please try again."
-        );
+        default:
+          setError(
+            "We couldn't log you in right now. Please try again."
+          );
       }
     } finally {
+      requestInProgress.current = false;
       setLoading(false);
     }
   }
 
   /*
    * ============================================================
-   * PASSWORD RESET
+   * SECURE PASSWORD RESET
    * ============================================================
    */
 
   async function handlePasswordReset() {
+    if (requestInProgress.current) {
+      return;
+    }
+
     setError("");
     setMessage("");
 
-    if (!email.trim()) {
+    const normalizedEmail = email.trim();
+
+    if (!normalizedEmail) {
       setError(
         "Enter your email address first, then select Forgot password."
       );
       return;
     }
 
+    if (!isValidEmail(normalizedEmail)) {
+      setError(
+        "Please enter a valid email address."
+      );
+      return;
+    }
+
+    requestInProgress.current = true;
     setResetting(true);
 
     try {
       await sendPasswordResetEmail(
         auth,
-        email.trim()
+        normalizedEmail
       );
 
-      setMessage(
-        "If an account exists for this email, we've sent instructions to reset your password."
-      );
+      setMessage(RESET_SUCCESS_MESSAGE);
     } catch (error: unknown) {
-      console.error(
-        "Password reset error:",
-        error
-      );
+      const code = getAuthErrorCode(error);
 
-      setError(
-        "We couldn't send the password reset email. Please check your email address and try again."
-      );
+      switch (code) {
+        case "auth/user-not-found":
+        case "auth/user-disabled":
+        case "auth/invalid-credential":
+        case "auth/too-many-requests":
+          setMessage(RESET_SUCCESS_MESSAGE);
+          break;
+
+        case "auth/network-request-failed":
+          setError(
+            "Please check your internet connection and try again."
+          );
+          break;
+
+        default:
+          setError(
+            "We couldn't process your request right now. Please try again later."
+          );
+      }
     } finally {
+      requestInProgress.current = false;
       setResetting(false);
     }
   }
+
+  const formBusy = loading || resetting;
+
+  const resetDisabled = formBusy;
 
   /*
    * ============================================================
@@ -296,9 +315,7 @@ export default function LoginPage() {
             "0 12px 35px rgba(23, 59, 82, 0.07)",
         }}
       >
-        {/* ==================================================
-            HEADER
-        ================================================== */}
+        {/* HEADER */}
 
         <div
           style={{
@@ -306,8 +323,6 @@ export default function LoginPage() {
             marginBottom: 30,
           }}
         >
-          {/* AUTIVOYA LOGO MARK */}
-
           <div
             style={{
               width: 60,
@@ -358,9 +373,7 @@ export default function LoginPage() {
           </p>
         </div>
 
-        {/* ==================================================
-            ERROR
-        ================================================== */}
+        {/* ERROR */}
 
         {error && (
           <div
@@ -380,9 +393,7 @@ export default function LoginPage() {
           </div>
         )}
 
-        {/* ==================================================
-            MESSAGE
-        ================================================== */}
+        {/* SUCCESS MESSAGE */}
 
         {message && (
           <div
@@ -402,13 +413,9 @@ export default function LoginPage() {
           </div>
         )}
 
-        {/* ==================================================
-            LOGIN FORM
-        ================================================== */}
+        {/* LOGIN FORM */}
 
         <form onSubmit={handleLogin}>
-          {/* EMAIL */}
-
           <div style={{ marginBottom: 18 }}>
             <label
               htmlFor="email"
@@ -419,9 +426,14 @@ export default function LoginPage() {
 
             <input
               id="email"
+              name="email"
               type="email"
               autoComplete="email"
+              autoCapitalize="none"
+              spellCheck={false}
+              maxLength={254}
               value={email}
+              disabled={formBusy}
               onChange={(event) =>
                 setEmail(event.target.value)
               }
@@ -430,8 +442,6 @@ export default function LoginPage() {
               style={inputStyle}
             />
           </div>
-
-          {/* PASSWORD */}
 
           <div style={{ marginBottom: 10 }}>
             <label
@@ -443,9 +453,11 @@ export default function LoginPage() {
 
             <input
               id="password"
+              name="password"
               type="password"
               autoComplete="current-password"
               value={password}
+              disabled={formBusy}
               onChange={(event) =>
                 setPassword(event.target.value)
               }
@@ -455,9 +467,7 @@ export default function LoginPage() {
             />
           </div>
 
-          {/* ==================================================
-              FORGOT PASSWORD
-          ================================================== */}
+          {/* FORGOT PASSWORD */}
 
           <div
             style={{
@@ -468,7 +478,7 @@ export default function LoginPage() {
             <button
               type="button"
               onClick={handlePasswordReset}
-              disabled={resetting}
+              disabled={resetDisabled}
               style={{
                 border: "none",
                 background: "transparent",
@@ -476,10 +486,10 @@ export default function LoginPage() {
                 color: BRAND.darkTeal,
                 fontSize: 13,
                 fontWeight: 700,
-                cursor: resetting
+                cursor: resetDisabled
                   ? "default"
                   : "pointer",
-                opacity: resetting ? 0.65 : 1,
+                opacity: resetDisabled ? 0.65 : 1,
               }}
             >
               {resetting
@@ -488,28 +498,26 @@ export default function LoginPage() {
             </button>
           </div>
 
-          {/* ==================================================
-              LOG IN
-          ================================================== */}
+          {/* LOG IN */}
 
           <button
             type="submit"
-            disabled={loading}
+            disabled={formBusy}
             style={{
               width: "100%",
               padding: "14px 18px",
               borderRadius: 10,
               border: "none",
-              background: loading
+              background: formBusy
                 ? BRAND.teal
                 : BRAND.darkTeal,
               color: BRAND.white,
               fontSize: 16,
               fontWeight: 800,
-              cursor: loading
+              cursor: formBusy
                 ? "default"
                 : "pointer",
-              opacity: loading ? 0.75 : 1,
+              opacity: formBusy ? 0.75 : 1,
               boxShadow:
                 "0 5px 14px rgba(39, 132, 130, 0.15)",
             }}
@@ -520,9 +528,7 @@ export default function LoginPage() {
           </button>
         </form>
 
-        {/* ==================================================
-            SIGNUP
-        ================================================== */}
+        {/* SIGNUP */}
 
         <div
           style={{
@@ -544,7 +550,7 @@ export default function LoginPage() {
 
           <Link
             href={`/signup?returnTo=${encodeURIComponent(
-              getSafeReturnTo()
+              returnTo
             )}`}
             style={{
               display: "inline-block",
@@ -559,9 +565,7 @@ export default function LoginPage() {
           </Link>
         </div>
 
-        {/* ==================================================
-            BACK
-        ================================================== */}
+        {/* BACK */}
 
         <div
           style={{
@@ -570,7 +574,7 @@ export default function LoginPage() {
           }}
         >
           <Link
-            href={getSafeReturnTo()}
+            href={returnTo}
             style={{
               color: BRAND.navy,
               fontSize: 13,
