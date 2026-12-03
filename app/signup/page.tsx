@@ -1,4 +1,3 @@
-
 "use client";
 
 import { FormEvent, useState } from "react";
@@ -13,6 +12,7 @@ import {
   createUserWithEmailAndPassword,
   deleteUser,
   signOut,
+  validatePassword,
 } from "firebase/auth";
 
 import {
@@ -52,13 +52,55 @@ const BRAND = {
 
 /*
  * ============================================================
+ * PASSWORD POLICY
+ * ============================================================
+ */
+
+const PASSWORD_POLICY = {
+  minLength: 12,
+  maxLength: 128,
+};
+
+const SPECIAL_CHARACTERS =
+  "^$*.[]{}()?-\"!@#%&/\\,><':;|_~`+=";
+
+function getPasswordRequirements(password: string) {
+  return [
+    {
+      label: "At least 12 characters",
+      met: password.length >= PASSWORD_POLICY.minLength,
+    },
+    {
+      label: "No more than 128 characters",
+      met:
+        password.length > 0 &&
+        password.length <= PASSWORD_POLICY.maxLength,
+    },
+    {
+      label: "One uppercase letter (A–Z)",
+      met: /[A-Z]/.test(password),
+    },
+    {
+      label: "One lowercase letter (a–z)",
+      met: /[a-z]/.test(password),
+    },
+    {
+      label: "One number (0–9)",
+      met: /[0-9]/.test(password),
+    },
+    {
+      label: "One special character (such as !, @, #, $)",
+      met: Array.from(password).some((character) =>
+        SPECIAL_CHARACTERS.includes(character)
+      ),
+    },
+  ];
+}
+
+/*
+ * ============================================================
  * LEGAL DOCUMENT VERSIONS
  * ============================================================
- *
- * Update these versions when the legal documents
- * are materially revised.
- *
- * Initial pre-launch versions.
  */
 
 const LEGAL_VERSIONS = {
@@ -123,6 +165,20 @@ const legalLinkStyle: React.CSSProperties = {
   textUnderlineOffset: 2,
 };
 
+const passwordToggleStyle: React.CSSProperties = {
+  position: "absolute",
+  right: 12,
+  top: "50%",
+  transform: "translateY(-50%)",
+  border: "none",
+  background: "transparent",
+  color: BRAND.darkTeal,
+  fontSize: 13,
+  fontWeight: 700,
+  cursor: "pointer",
+  padding: "6px 4px",
+};
+
 /*
  * ============================================================
  * SIGNUP PAGE
@@ -159,11 +215,66 @@ export default function SignupPage() {
   const [confirmPassword, setConfirmPassword] =
     useState("");
 
+  const [showPassword, setShowPassword] =
+    useState(false);
+
+  const [
+    showConfirmPassword,
+    setShowConfirmPassword,
+  ] = useState(false);
+
   const [legalAccepted, setLegalAccepted] =
     useState(false);
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+
+  /*
+   * PASSWORD VALIDATION STATE
+   */
+
+  const passwordRequirements =
+    getPasswordRequirements(password);
+
+  const requirementsMet =
+    passwordRequirements.filter(
+      (requirement) => requirement.met
+    ).length;
+
+  const passwordValid =
+    passwordRequirements.every(
+      (requirement) => requirement.met
+    );
+
+  const passwordsMatch =
+    confirmPassword.length > 0 &&
+    password === confirmPassword;
+
+  const passwordProgress =
+    (requirementsMet /
+      passwordRequirements.length) *
+    100;
+
+  const passwordStatus = !password
+    ? "Password requirements"
+    : passwordValid
+      ? "All password requirements met"
+      : `${requirementsMet} of ${passwordRequirements.length} requirements met`;
+
+  const passwordStatusColor = !password
+    ? BRAND.muted
+    : passwordValid
+      ? "#15803D"
+      : requirementsMet >= 4
+        ? "#B45309"
+        : "#B91C1C";
+
+  const canSubmit =
+    !loading &&
+    legalAccepted &&
+    email.trim().length > 0 &&
+    passwordValid &&
+    passwordsMatch;
 
   /*
    * NAVIGATION
@@ -212,17 +323,17 @@ export default function SignupPage() {
     }
 
     /*
-     * PASSWORD VALIDATION
+     * LOCAL PASSWORD VALIDATION
      */
 
-    if (password.length < 6) {
+    if (!passwordValid) {
       setError(
-        "Your password must be at least 6 characters."
+        "Please create a password that meets all of the listed security requirements."
       );
       return;
     }
 
-    if (password !== confirmPassword) {
+    if (!passwordsMatch) {
       setError("The passwords do not match.");
       return;
     }
@@ -230,6 +341,20 @@ export default function SignupPage() {
     setLoading(true);
 
     try {
+      /*
+       * FIREBASE PASSWORD POLICY VALIDATION
+       */
+
+      const passwordValidation =
+        await validatePassword(auth, password);
+
+      if (!passwordValidation.isValid) {
+        setError(
+          "Your password does not meet Autivoya's current security requirements. Please choose another password."
+        );
+        return;
+      }
+
       /*
        * CREATE FIREBASE ACCOUNT
        */
@@ -247,12 +372,6 @@ export default function SignupPage() {
        * ========================================================
        * RECORD LEGAL ACCEPTANCE
        * ========================================================
-       *
-       * Stored under:
-       * users/{userId}
-       *
-       * Merge preserves existing account information.
-       * Firebase server timestamp records acceptance.
        */
 
       try {
@@ -282,9 +401,7 @@ export default function SignupPage() {
         );
 
         /*
-         * Attempt to remove the newly created
-         * authentication account if legal
-         * acceptance could not be recorded.
+         * ROLL BACK INCOMPLETE REGISTRATION
          */
 
         try {
@@ -376,10 +493,7 @@ export default function SignupPage() {
        */
 
       router.replace(returnTo);
-
     } catch (error: unknown) {
-      console.error("Signup error:", error);
-
       if (
         error &&
         typeof error === "object" &&
@@ -389,10 +503,12 @@ export default function SignupPage() {
           (error as { code?: unknown }).code
         );
 
+        console.error("Signup error code:", code);
+
         switch (code) {
           case "auth/email-already-in-use":
             setError(
-              "An account already exists with this email. Try logging in instead."
+              "We couldn't create an account with these details. If you already have an account, try logging in or resetting your password."
             );
             break;
 
@@ -403,14 +519,27 @@ export default function SignupPage() {
             break;
 
           case "auth/weak-password":
+          case "auth/password-does-not-meet-requirements":
             setError(
-              "Please choose a stronger password."
+              "Your password does not meet the security requirements. Please review the password checklist."
             );
             break;
 
           case "auth/operation-not-allowed":
             setError(
               "Email and password accounts are not currently enabled."
+            );
+            break;
+
+          case "auth/too-many-requests":
+            setError(
+              "Too many attempts. Please wait a few minutes before trying again."
+            );
+            break;
+
+          case "auth/network-request-failed":
+            setError(
+              "Unable to connect. Please check your internet connection and try again."
             );
             break;
 
@@ -554,8 +683,11 @@ export default function SignupPage() {
 
             <input
               id="email"
+              name="email"
               type="email"
               autoComplete="email"
+              autoCapitalize="none"
+              spellCheck={false}
               value={email}
               onChange={(event) =>
                 setEmail(event.target.value)
@@ -577,19 +709,195 @@ export default function SignupPage() {
               Password
             </label>
 
-            <input
-              id="password"
-              type="password"
-              autoComplete="new-password"
-              value={password}
-              onChange={(event) =>
-                setPassword(event.target.value)
-              }
-              required
-              disabled={loading}
-              placeholder="At least 6 characters"
-              style={inputStyle}
-            />
+            <div style={{ position: "relative" }}>
+              <input
+                id="password"
+                name="password"
+                type={
+                  showPassword
+                    ? "text"
+                    : "password"
+                }
+                autoComplete="new-password"
+                autoCapitalize="none"
+                spellCheck={false}
+                value={password}
+                onChange={(event) =>
+                  setPassword(event.target.value)
+                }
+                required
+                minLength={
+                  PASSWORD_POLICY.minLength
+                }
+                maxLength={
+                  PASSWORD_POLICY.maxLength
+                }
+                disabled={loading}
+                placeholder="Create a secure password"
+                aria-describedby="password-requirements"
+                style={{
+                  ...inputStyle,
+                  paddingRight: 65,
+                }}
+              />
+
+              <button
+                type="button"
+                onClick={() =>
+                  setShowPassword((current) => !current)
+                }
+                disabled={loading}
+                aria-label={
+                  showPassword
+                    ? "Hide password"
+                    : "Show password"
+                }
+                style={passwordToggleStyle}
+              >
+                {showPassword ? "Hide" : "Show"}
+              </button>
+            </div>
+
+            {/* PASSWORD REQUIREMENTS INDICATOR */}
+
+            <div
+              id="password-requirements"
+              style={{
+                marginTop: 14,
+                padding: 15,
+                borderRadius: 10,
+                border: `1px solid ${BRAND.border}`,
+                background: BRAND.background,
+              }}
+            >
+              <div
+                aria-live="polite"
+                style={{
+                  fontSize: 12,
+                  fontWeight: 700,
+                  color: passwordStatusColor,
+                  marginBottom: 9,
+                }}
+              >
+                {passwordStatus}
+              </div>
+
+              <div
+                role="progressbar"
+                aria-label="Password requirements met"
+                aria-valuemin={0}
+                aria-valuemax={
+                  passwordRequirements.length
+                }
+                aria-valuenow={requirementsMet}
+                style={{
+                  height: 6,
+                  borderRadius: 10,
+                  background: "#E2E8F0",
+                  overflow: "hidden",
+                  marginBottom: 14,
+                }}
+              >
+                <div
+                  style={{
+                    height: "100%",
+                    width: `${passwordProgress}%`,
+                    background:
+                      passwordStatusColor,
+                    borderRadius: 10,
+                    transition:
+                      "width 180ms ease, background 180ms ease",
+                  }}
+                />
+              </div>
+
+              <div
+                style={{
+                  color: BRAND.navy,
+                  fontSize: 12,
+                  fontWeight: 700,
+                  marginBottom: 9,
+                }}
+              >
+                Your password must include:
+              </div>
+
+              {passwordRequirements.map(
+                (requirement) => (
+                  <div
+                    key={requirement.label}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 9,
+                      marginBottom: 7,
+                      color: requirement.met
+                        ? "#15803D"
+                        : BRAND.muted,
+                      fontSize: 12,
+                      lineHeight: 1.5,
+                    }}
+                  >
+                    <span
+                      aria-hidden="true"
+                      style={{
+                        width: 16,
+                        height: 16,
+                        flexShrink: 0,
+                        display: "inline-flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        borderRadius: "50%",
+                        background:
+                          requirement.met
+                            ? "#DCFCE7"
+                            : "transparent",
+                        border:
+                          requirement.met
+                            ? "1px solid #86EFAC"
+                            : `1px solid ${BRAND.border}`,
+                        fontSize: 11,
+                        fontWeight: 800,
+                      }}
+                    >
+                      {requirement.met ? "✓" : ""}
+                    </span>
+
+                    <span>
+                      {requirement.label}
+                      <span
+                        style={{
+                          position: "absolute",
+                          width: 1,
+                          height: 1,
+                          overflow: "hidden",
+                          clipPath: "inset(50%)",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {requirement.met
+                          ? " — met"
+                          : " — not met"}
+                      </span>
+                    </span>
+                  </div>
+                )
+              )}
+
+              <p
+                style={{
+                  margin: "12px 0 0",
+                  color: BRAND.muted,
+                  fontSize: 11,
+                  lineHeight: 1.6,
+                }}
+              >
+                For your protection, use a unique
+                password that you do not use on
+                other websites. A password manager
+                can help you create and store one.
+              </p>
+            </div>
           </div>
 
           {/* CONFIRM PASSWORD */}
@@ -602,19 +910,89 @@ export default function SignupPage() {
               Confirm Password
             </label>
 
-            <input
-              id="confirmPassword"
-              type="password"
-              autoComplete="new-password"
-              value={confirmPassword}
-              onChange={(event) =>
-                setConfirmPassword(event.target.value)
-              }
-              required
-              disabled={loading}
-              placeholder="Re-enter your password"
-              style={inputStyle}
-            />
+            <div style={{ position: "relative" }}>
+              <input
+                id="confirmPassword"
+                name="confirmPassword"
+                type={
+                  showConfirmPassword
+                    ? "text"
+                    : "password"
+                }
+                autoComplete="new-password"
+                autoCapitalize="none"
+                spellCheck={false}
+                value={confirmPassword}
+                onChange={(event) =>
+                  setConfirmPassword(
+                    event.target.value
+                  )
+                }
+                required
+                maxLength={
+                  PASSWORD_POLICY.maxLength
+                }
+                disabled={loading}
+                placeholder="Re-enter your password"
+                aria-describedby="password-match-status"
+                aria-invalid={
+                  confirmPassword.length > 0 &&
+                  !passwordsMatch
+                }
+                style={{
+                  ...inputStyle,
+                  paddingRight: 65,
+                  borderColor:
+                    confirmPassword.length > 0
+                      ? passwordsMatch
+                        ? "#86EFAC"
+                        : "#FCA5A5"
+                      : BRAND.border,
+                }}
+              />
+
+              <button
+                type="button"
+                onClick={() =>
+                  setShowConfirmPassword(
+                    (current) => !current
+                  )
+                }
+                disabled={loading}
+                aria-label={
+                  showConfirmPassword
+                    ? "Hide confirmed password"
+                    : "Show confirmed password"
+                }
+                style={passwordToggleStyle}
+              >
+                {showConfirmPassword
+                  ? "Hide"
+                  : "Show"}
+              </button>
+            </div>
+
+            <div
+              id="password-match-status"
+              aria-live="polite"
+            >
+              {confirmPassword.length > 0 && (
+                <div
+                  style={{
+                    marginTop: 8,
+                    fontSize: 12,
+                    fontWeight: 600,
+                    color: passwordsMatch
+                      ? "#15803D"
+                      : "#B91C1C",
+                  }}
+                >
+                  {passwordsMatch
+                    ? "✓ Passwords match"
+                    : "Passwords do not match"}
+                </div>
+              )}
+            </div>
           </div>
 
           {/* LEGAL ACCEPTANCE */}
@@ -688,27 +1066,22 @@ export default function SignupPage() {
 
           <button
             type="submit"
-            disabled={loading || !legalAccepted}
+            disabled={!canSubmit}
             style={{
               width: "100%",
               padding: "14px 18px",
               borderRadius: 10,
               border: "none",
-              background:
-                loading || !legalAccepted
-                  ? BRAND.teal
-                  : BRAND.darkTeal,
+              background: canSubmit
+                ? BRAND.darkTeal
+                : BRAND.teal,
               color: BRAND.white,
               fontSize: 16,
               fontWeight: 800,
-              cursor:
-                loading || !legalAccepted
-                  ? "not-allowed"
-                  : "pointer",
-              opacity:
-                loading || !legalAccepted
-                  ? 0.65
-                  : 1,
+              cursor: canSubmit
+                ? "pointer"
+                : "not-allowed",
+              opacity: canSubmit ? 1 : 0.65,
               boxShadow:
                 "0 5px 14px rgba(39, 132, 130, 0.15)",
             }}
@@ -717,6 +1090,21 @@ export default function SignupPage() {
               ? "Creating Account..."
               : "Create Free Account"}
           </button>
+
+          {/* SECURITY MESSAGE */}
+
+          <p
+            style={{
+              margin: "13px 0 0",
+              color: BRAND.muted,
+              textAlign: "center",
+              fontSize: 11,
+              lineHeight: 1.6,
+            }}
+          >
+            Your password helps protect your
+            account and your family's information.
+          </p>
         </form>
 
         {/* LOGIN */}
